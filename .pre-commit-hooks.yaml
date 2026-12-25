@@ -1,0 +1,5 @@
+- id: ts-lint
+  name: ts-lint quality gate
+  entry: ts-lint check
+  language: python
+  files: '\.(ts|tsx|js|jsx|mjs|cjs)$'

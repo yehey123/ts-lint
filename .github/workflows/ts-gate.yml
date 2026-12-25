@@ -1,0 +1,65 @@
+name: Reusable TypeScript / Next.js Quality Gate
+
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        type: string
+        default: "."
+      node-version:
+        type: string
+        default: "24"
+      mode:
+        type: string
+        default: "diff"
+      run-knip:
+        type: boolean
+        default: false
+      strict:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  ts-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: npm
+          cache-dependency-path: ${{ inputs.working-directory }}/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install JS deps & ts-lint
+        run: |
+          set -euo pipefail
+          cd "${{ inputs.working-directory }}"
+          npm ci
+          pip install "git+https://github.com/yehey123/ts-lint.git@main"
+      - name: TypeScript typecheck
+        working-directory: ${{ inputs.working-directory }}
+        run: npx tsc --noEmit
+      - name: ESLint
+        working-directory: ${{ inputs.working-directory }}
+        run: npx eslint --max-warnings=0 src
+      - name: Dead code check (knip)
+        if: ${{ inputs.run-knip }}
+        working-directory: ${{ inputs.working-directory }}
+        run: npx --yes knip
+      - name: Run ts-lint policy gate
+        run: |
+          set -euo pipefail
+          ARGS="check ${{ inputs.working-directory }}/src --no-external --format github"
+          if [ "${{ inputs.mode }}" = "diff" ] && [ "${{ github.event_name }}" = "pull_request" ]; then
+            git fetch origin "${{ github.base_ref }}" --depth=1 || true
+            ARGS="$ARGS --diff origin/${{ github.base_ref }}"
+          fi
+          if [ "${{ inputs.strict }}" = "true" ]; then ARGS="$ARGS --strict"; fi
+          ts-lint $ARGS
