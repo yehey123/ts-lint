@@ -99,12 +99,14 @@ def _find_local_eslint(path: Path) -> tuple[Path, Path] | None:
 
 
 def _eslint_msg_to_finding(msg: dict[str, object], path: Path) -> Finding:
+    line = msg.get("line")
+    column = msg.get("column")
     return Finding(
         rule=str(msg.get("ruleId") or "eslint"),
         severity=Severity.ERROR if msg.get("severity") == 2 else Severity.WARNING,
         path=path,
-        line=int(msg.get("line") or 1),
-        col=int(msg.get("column") or 1),
+        line=line if isinstance(line, int) and line else 1,
+        col=column if isinstance(column, int) and column else 1,
         message=str(msg.get("message") or ""),
         source="eslint",
     )
