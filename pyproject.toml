@@ -34,3 +34,15 @@ warn_unused_configs = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.py-lint]
+size_exceptions = ["src/ts_lint/core.py"]
+layout = "src"
+
+[[tool.py-lint.layers]]
+path_glob = "src/ts_lint/[!_]*.py"
+forbid_imports = ["ts_lint.cli"]
+
+[[tool.py-lint.layers]]
+path_glob = "src/ts_lint/core.py"
+forbid_imports = ["ts_lint.rules"]
