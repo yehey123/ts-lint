@@ -33,83 +33,59 @@ def _is_test_file(path: Path) -> bool:
     )
 
 
-def _check_static(path: Path, source: str) -> list[Finding]:
+def _check_static_suppressions(path: Path, idx: int, line: str) -> list[Finding]:
     findings: list[Finding] = []
+    tm = _TS_IGNORE_RE.search(line)
+    if tm and "--" not in tm.group(1):
+        msg = "Use `@ts-expect-error -- reason` instead of bare `@ts-ignore`/`@ts-nocheck`"
+        findings.append(
+            Finding(rule="TS002", severity=Severity.ERROR, path=path, line=idx, col=1, message=msg)
+        )
+    em = _ESLINT_DISABLE_RE.search(line)
+    if em and "--" not in em.group(1):
+        msg = "`eslint-disable` should include `-- reason` explanation"
+        findings.append(
+            Finding(
+                rule="TS002", severity=Severity.WARNING, path=path, line=idx, col=1, message=msg
+            )
+        )
+    return findings
+
+
+def _check_static_line(path: Path, idx: int, line: str, is_test: bool) -> list[Finding]:
+    findings = _check_static_suppressions(path, idx, line)
+    if _XSS_RE.search(line):
+        msg = "Avoid `dangerouslySetInnerHTML`/`.innerHTML` (XSS hazard)"
+        findings.append(
+            Finding(rule="TS001", severity=Severity.ERROR, path=path, line=idx, col=1, message=msg)
+        )
+    if _PUBLIC_SECRET_RE.search(line):
+        msg = "`NEXT_PUBLIC_*` secret variable is bundled into browser JavaScript"
+        findings.append(
+            Finding(rule="TS003", severity=Severity.ERROR, path=path, line=idx, col=1, message=msg)
+        )
+    if not is_test and _EXPLICIT_ANY_RE.search(line):
+        msg = "Avoid explicit `any` type escape; use `unknown` or a concrete type"
+        findings.append(
+            Finding(
+                rule="TS004", severity=Severity.WARNING, path=path, line=idx, col=1, message=msg
+            )
+        )
+    if not is_test and _CONSOLE_LOG_RE.search(line):
+        msg = "Remove `console.log()` from production code or use a structured logger"
+        findings.append(
+            Finding(
+                rule="TS005", severity=Severity.WARNING, path=path, line=idx, col=1, message=msg
+            )
+        )
+    return findings
+
+
+def _check_static(path: Path, source: str) -> list[Finding]:
     is_test = _is_test_file(path)
+    findings: list[Finding] = []
     for idx, line in enumerate(source.splitlines(), start=1):
-        if _XSS_RE.search(line):
-            findings.append(
-                Finding(
-                    rule="TS001",
-                    severity=Severity.ERROR,
-                    path=path,
-                    line=idx,
-                    col=1,
-                    message="Avoid `dangerouslySetInnerHTML`/`.innerHTML` (XSS hazard)",
-                )
-            )
-        tm = _TS_IGNORE_RE.search(line)
-        if tm and "--" not in tm.group(1):
-            findings.append(
-                Finding(
-                    rule="TS002",
-                    severity=Severity.ERROR,
-                    path=path,
-                    line=idx,
-                    col=1,
-                    message=(
-                        "Use `@ts-expect-error -- reason` instead of bare "
-                        "`@ts-ignore`/`@ts-nocheck`"
-                    ),
-                )
-            )
-        em = _ESLINT_DISABLE_RE.search(line)
-        if em and "--" not in em.group(1):
-            findings.append(
-                Finding(
-                    rule="TS002",
-                    severity=Severity.WARNING,
-                    path=path,
-                    line=idx,
-                    col=1,
-                    message="`eslint-disable` should include `-- reason` explanation",
-                )
-            )
-        if _PUBLIC_SECRET_RE.search(line):
-            findings.append(
-                Finding(
-                    rule="TS003",
-                    severity=Severity.ERROR,
-                    path=path,
-                    line=idx,
-                    col=1,
-                    message="`NEXT_PUBLIC_*` secret variable is bundled into browser JavaScript",
-                )
-            )
-        if not is_test and _EXPLICIT_ANY_RE.search(line):
-            findings.append(
-                Finding(
-                    rule="TS004",
-                    severity=Severity.WARNING,
-                    path=path,
-                    line=idx,
-                    col=1,
-                    message="Avoid explicit `any` type escape; use `unknown` or a concrete type",
-                )
-            )
-        if not is_test and _CONSOLE_LOG_RE.search(line):
-            findings.append(
-                Finding(
-                    rule="TS005",
-                    severity=Severity.WARNING,
-                    path=path,
-                    line=idx,
-                    col=1,
-                    message=(
-                        "Remove `console.log()` from production code or use a structured logger"
-                    ),
-                )
-            )
+        findings.extend(_check_static_line(path, idx, line, is_test))
     return findings
 
 
@@ -120,6 +96,34 @@ def _find_local_eslint(path: Path) -> tuple[Path, Path] | None:
             return candidate, parent
     exe = shutil.which("eslint")
     return (Path(exe), path.parent) if exe else None
+
+
+def _eslint_msg_to_finding(msg: dict[str, object], path: Path) -> Finding:
+    return Finding(
+        rule=str(msg.get("ruleId") or "eslint"),
+        severity=Severity.ERROR if msg.get("severity") == 2 else Severity.WARNING,
+        path=path,
+        line=int(msg.get("line") or 1),
+        col=int(msg.get("column") or 1),
+        message=str(msg.get("message") or ""),
+        source="eslint",
+    )
+
+
+def _parse_eslint_findings(stdout: str, path: Path) -> list[Finding]:
+    try:
+        items = json.loads(stdout)
+    except json.JSONDecodeError:
+        return []
+    if not isinstance(items, list):
+        return []
+    return [
+        _eslint_msg_to_finding(msg, path)
+        for entry in items
+        if isinstance(entry, dict)
+        for msg in entry.get("messages", [])
+        if isinstance(msg, dict)
+    ]
 
 
 def _run_eslint(path: Path) -> list[Finding]:
@@ -137,27 +141,7 @@ def _run_eslint(path: Path) -> list[Finding]:
     )
     if not proc.stdout.strip():
         return []
-    try:
-        items = json.loads(proc.stdout)
-    except json.JSONDecodeError:
-        return []
-    out: list[Finding] = []
-    for entry in items if isinstance(items, list) else []:
-        for msg in entry.get("messages", []) if isinstance(entry, dict) else []:
-            if not isinstance(msg, dict):
-                continue
-            out.append(
-                Finding(
-                    rule=str(msg.get("ruleId") or "eslint"),
-                    severity=Severity.ERROR if msg.get("severity") == 2 else Severity.WARNING,
-                    path=path,
-                    line=int(msg.get("line") or 1),
-                    col=int(msg.get("column") or 1),
-                    message=str(msg.get("message") or ""),
-                    source="eslint",
-                )
-            )
-    return out
+    return _parse_eslint_findings(proc.stdout, path)
 
 
 def check_file(path: Path, *, run_external: bool = True) -> list[Finding]:

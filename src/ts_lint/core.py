@@ -88,28 +88,26 @@ def filter_suppressed(
     return [f for f in findings if f.rule.upper() not in suppressions.get(f.line, frozenset())]
 
 
-def changed_lines_from_git(repo_root: Path, base_ref: str) -> dict[Path, set[int]]:
-    """Return mapping of resolved changed files to added line numbers."""
-    proc = subprocess.run(
-        ["git", "diff", "--unified=0", "--no-color", f"{base_ref}...HEAD"],
-        cwd=repo_root,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if proc.returncode != 0:
+def _run_git_diff(repo_root: Path, base_ref: str) -> str:
+    for ref in (f"{base_ref}...HEAD", base_ref):
         proc = subprocess.run(
-            ["git", "diff", "--unified=0", "--no-color", base_ref],
+            ["git", "diff", "--unified=0", "--no-color", ref],
             cwd=repo_root,
             capture_output=True,
             text=True,
             check=False,
         )
-        if proc.returncode != 0:
-            raise RuntimeError(proc.stderr.strip() or f"git diff failed for {base_ref}")
+        if proc.returncode == 0:
+            return proc.stdout
+    raise RuntimeError(proc.stderr.strip() or f"git diff failed for {base_ref}")
+
+
+def changed_lines_from_git(repo_root: Path, base_ref: str) -> dict[Path, set[int]]:
+    """Return mapping of resolved changed files to added line numbers."""
+    stdout = _run_git_diff(repo_root, base_ref)
     result: dict[Path, set[int]] = {}
     current: Path | None = None
-    for line in proc.stdout.splitlines():
+    for line in stdout.splitlines():
         if line.startswith("+++ b/"):
             current = (repo_root / line[6:]).resolve()
             result.setdefault(current, set())
@@ -187,6 +185,20 @@ def _blocking_lines(
     return lines
 
 
+def _extract_hook_path(payload: dict[str, Any], resolved_target: str) -> Path | None:
+    if resolved_target == "agy":
+        tool_args = payload.get("toolCall", {}).get("args", {})
+        raw_path = (
+            str(tool_args.get("Path") or tool_args.get("path") or tool_args.get("file_path") or "")
+            if isinstance(tool_args, dict)
+            else ""
+        )
+    else:
+        tool_input = payload.get("tool_input", {})
+        raw_path = str(tool_input.get("file_path", "")) if isinstance(tool_input, dict) else ""
+    return Path(raw_path) if raw_path else None
+
+
 def run_hook_io(
     check_single: Any,
     *,
@@ -204,33 +216,18 @@ def run_hook_io(
         print(f"ts-lint hook invalid JSON: {exc}", file=sys.stderr)
         return 2
 
-    resolved_target = target
-    if resolved_target == "auto":
-        resolved_target = "agy" if "toolCall" in payload else "claude"
-
+    resolved_target = ("agy" if "toolCall" in payload else "claude") if target == "auto" else target
     if resolved_target == "agy" and payload.get("error"):
         print("{}")
         return 0
 
-    if resolved_target == "agy":
-        tool_args = payload.get("toolCall", {}).get("args", {})
-        raw_path = (
-            str(tool_args.get("Path") or tool_args.get("path") or tool_args.get("file_path") or "")
-            if isinstance(tool_args, dict)
-            else ""
-        )
-    else:
-        tool_input = payload.get("tool_input", {})
-        raw_path = str(tool_input.get("file_path", "")) if isinstance(tool_input, dict) else ""
-
-    file_path = Path(raw_path) if raw_path else None
+    file_path = _extract_hook_path(payload, resolved_target)
     if file_path is None or not file_path.is_file() or not matcher(file_path):
         if resolved_target == "agy":
             print("{}")
         return 0
 
-    findings: list[Finding] = check_single(file_path.resolve())
-    lines = _blocking_lines(findings, file_path.parent, strict=strict)
+    lines = _blocking_lines(check_single(file_path.resolve()), file_path.parent, strict=strict)
     if not lines:
         if resolved_target == "agy":
             print("{}")
