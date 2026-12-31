@@ -20,6 +20,12 @@ from ts_lint.rules import check_file, is_ts_file
 _EXCLUDE = frozenset({".git", ".claude", "node_modules", ".next", "out", "dist", "build", "public"})
 
 
+def _collect_dir_files(directory: Path, found: set[Path]) -> None:
+    for p in directory.rglob("*"):
+        if p.is_file() and not (set(p.parts) & _EXCLUDE) and is_ts_file(p):
+            found.add(p.resolve())
+
+
 def collect_files(targets: list[Path]) -> list[Path]:
     """Collect TS/JS source files under *targets*."""
     found: set[Path] = set()
@@ -27,13 +33,10 @@ def collect_files(targets: list[Path]) -> list[Path]:
         resolved = t.resolve()
         if not resolved.exists():
             continue
-        if resolved.is_file():
-            if is_ts_file(resolved):
-                found.add(resolved)
+        if resolved.is_file() and is_ts_file(resolved):
+            found.add(resolved)
         elif resolved.is_dir():
-            for p in resolved.rglob("*"):
-                if p.is_file() and not (set(p.parts) & _EXCLUDE) and is_ts_file(p):
-                    found.add(p.resolve())
+            _collect_dir_files(resolved, found)
     return sorted(found)
 
 
