@@ -46,7 +46,12 @@ jobs:
           pip install "git+https://github.com/yehey123/ts-lint.git@main"
       - name: TypeScript typecheck
         working-directory: ${{ inputs.working-directory }}
-        run: npx tsc --noEmit
+        run: |
+          set -euo pipefail
+          if [ -f astro.config.mjs ] || [ -f astro.config.ts ] || [ -f astro.config.mts ]; then
+            npx astro sync
+          fi
+          npx tsc --noEmit
       - name: ESLint
         working-directory: ${{ inputs.working-directory }}
         run: npx eslint --max-warnings=0 src
@@ -57,10 +62,10 @@ jobs:
       - name: Run ts-lint policy gate
         run: |
           set -euo pipefail
-          ARGS="check ${{ inputs.working-directory }}/src --no-external --format github"
+          ARGS=(check "${{ inputs.working-directory }}/src" --no-external --format github)
           if [ "${{ inputs.mode }}" = "diff" ] && [ "${{ github.event_name }}" = "pull_request" ]; then
             git fetch origin "${{ github.base_ref }}" --depth=1 || true
-            ARGS="$ARGS --diff origin/${{ github.base_ref }}"
+            ARGS+=(--diff "origin/${{ github.base_ref }}")
           fi
-          if [ "${{ inputs.strict }}" = "true" ]; then ARGS="$ARGS --strict"; fi
-          ts-lint "$ARGS"
+          if [ "${{ inputs.strict }}" = "true" ]; then ARGS+=(--strict); fi
+          ts-lint "${ARGS[@]}"
