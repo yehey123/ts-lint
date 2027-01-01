@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "PYTHONPATH=/Users/yehey/projects/ts-lint/src python3 -m ts_lint hook --target claude",
+            "command": "PYTHONPATH=$HOME/projects/ts-lint/src python3 -m ts_lint hook --target claude",
             "timeout": 20
           }
         ]
